@@ -63,6 +63,8 @@ func (c *Client) moveIn(b []byte) {
 	}
 	if err := os.Remove(c.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("vault: auth.json: %v", err)
+		// The retained file wins on restart: keep later saves current there too.
+		c.sealed = false
 		return
 	}
 	log.Printf("vault: the login moved in from auth.json")

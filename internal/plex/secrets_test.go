@@ -16,9 +16,13 @@ type fakeVault struct {
 	putErr error
 	echo   []byte // Get returns this instead of data, when set
 	puts   int
+	onGet  func() // simulate a filesystem change during migration
 }
 
 func (f *fakeVault) Get() ([]byte, error) {
+	if f.onGet != nil {
+		f.onGet()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -181,5 +185,82 @@ func TestNoVaultKeepsAuthJSONAsBefore(t *testing.T) {
 		if !exists(filepath.Join(dir, "auth.json")) || v.puts != 0 {
 			t.Fatalf("%v: not auth.json as before", e)
 		}
+	}
+}
+
+// If removal fails after verification, auth.json still wins at the next start.
+// Later saves must keep that file current, including a sign-out.
+func TestFailedPlaintextRemovalKeepsLaterSavesCurrent(t *testing.T) {
+	for _, token := range []string{"refreshed-token", ""} {
+		name := "refresh"
+		if token == "" {
+			name = "sign out"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			want := signedIn(t, dir)
+			path := filepath.Join(dir, "auth.json")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := &fakeVault{}
+			blocked := false
+			v.onGet = func() {
+				if v.puts == 0 || blocked {
+					return
+				}
+				blocked = true
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "busy"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, err := LoadWith(dir, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !blocked {
+				t.Fatal("did not simulate failed plaintext removal")
+			}
+			// Restore the retained file once the transient filesystem error is gone.
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			want.Token = token
+			c.State = want
+			if err := c.Save(); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plain State
+			if err := json.Unmarshal(b, &plain); err != nil {
+				t.Fatal(err)
+			}
+			if plain != want {
+				t.Fatal("retained auth.json did not receive the latest state")
+			}
+			again, err := LoadWith(dir, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again.State != want || sealedState(t, v) != want {
+				t.Fatal("restart restored stale credentials")
+			}
+			if exists(path) {
+				t.Fatal("plaintext login was not removed after retry")
+			}
+		})
 	}
 }
