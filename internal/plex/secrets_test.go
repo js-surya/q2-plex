@@ -11,13 +11,16 @@ import (
 )
 
 type fakeVault struct {
-	data   []byte
-	err    error // Get and Put fail with it while set
-	putErr error
-	echo   []byte // Get returns this instead of data, when set
-	puts   int
-	onGet  func() // simulate a filesystem change during migration
+	installed bool
+	data      []byte
+	err       error // Get and Put fail with it while set
+	putErr    error
+	echo      []byte // Get returns this instead of data, when set
+	puts      int
+	onGet     func() // simulate a filesystem change during migration
 }
+
+func (f *fakeVault) Installed() (bool, error) { return f.installed, nil }
 
 func (f *fakeVault) Get() ([]byte, error) {
 	if f.onGet != nil {
@@ -166,6 +169,48 @@ func TestTheVaultAwayAtASaveFallsBackToAuthJSON(t *testing.T) {
 	}
 	if exists(filepath.Join(dir, "auth.json")) || sealedState(t, v).Token != "signed-in-meanwhile" {
 		t.Fatal("the newer login didn't move in")
+	}
+}
+
+func TestUnavailableVaultDoesNotReplaceSealedLogin(t *testing.T) {
+	for _, outage := range []error{vault.ErrNoVault, vault.ErrUnavailable, vault.ErrCardAway, vault.ErrNotVault} {
+		t.Run(outage.Error(), func(t *testing.T) {
+			dir := t.TempDir()
+			want := signedIn(t, dir)
+			v := &fakeVault{installed: true}
+			if _, err := LoadWith(dir, v); err != nil {
+				t.Fatal(err)
+			}
+			puts := v.puts
+			v.err = outage
+
+			if c, err := LoadWith(dir, v); c != nil || !errors.Is(err, outage) {
+				t.Fatalf("offline startup returned a client or lost the Vault error: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "auth.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("offline startup created auth.json or stat failed: %v", err)
+			}
+
+			v.err = nil
+			c, err := LoadWith(dir, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.State != want || sealedState(t, v) != want || v.puts != puts {
+				t.Fatal("restart changed the original Plex login or device identity")
+			}
+		})
+	}
+}
+
+func TestFreshStartupWithoutVaultCreatesAuthJSON(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadWith(dir, &fakeVault{err: vault.ErrNoVault})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.State.ClientID == "" || c.State.PrivateKey == "" || !exists(filepath.Join(dir, "auth.json")) {
+		t.Fatal("startup without Vault did not persist the Plex device identity")
 	}
 }
 

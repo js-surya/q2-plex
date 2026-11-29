@@ -52,6 +52,9 @@ func main() {
 	flag.Parse()
 	debug.SetMemoryLimit(48 << 20)
 	log.SetOutput(os.Stderr)
+	if err := protectCredentials(); err != nil {
+		log.Fatalf("protect Plex credentials in memory: %v", err)
+	}
 	cl, err := plex.LoadWith(*dir, plex.Vault{}) // the login sealed in the Vault card app when it's installed
 	if err != nil {
 		log.Fatal(err)

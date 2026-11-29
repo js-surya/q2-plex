@@ -3,6 +3,7 @@ package plex
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 
@@ -13,12 +14,21 @@ import (
 // instead of auth.json on the card, where anyone reading the card could copy it.
 // https://github.com/js-surya/q2-vault
 type Secrets interface {
+	Installed() (bool, error)
 	Get() ([]byte, error)
 	Put([]byte) error
 }
 
 // Vault is Secrets in the Vault card app.
 type Vault struct{}
+
+func (Vault) Installed() (bool, error) {
+	_, err := os.Stat(vault.Installed)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
 
 func (Vault) Get() ([]byte, error) { return vault.Get() }
 func (Vault) Put(b []byte) error   { return vault.Put(b) }
@@ -40,6 +50,21 @@ func (c *Client) readState() ([]byte, bool, error) {
 				return sealed, false, nil
 			}
 		default:
+			// With no plaintext fallback, initialize a new identity only after
+			// confirming there is no Vault installation. ErrNoVault also means
+			// an installed Vault is still starting or has failed to answer.
+			if file == nil {
+				if errors.Is(verr, vault.ErrNoVault) {
+					installed, err := c.Secrets.Installed()
+					if err != nil {
+						return nil, false, fmt.Errorf("check Vault installation: %w", err)
+					}
+					if !installed {
+						return nil, false, nil
+					}
+				}
+				return nil, false, fmt.Errorf("cannot check saved Plex login; retry when Vault is available: %w", verr)
+			}
 			if !errors.Is(verr, vault.ErrNoVault) {
 				log.Printf("vault: %v; using auth.json", verr)
 			}

@@ -109,7 +109,8 @@ type Client struct {
 func Load(dir string) (*Client, error) { return LoadWith(dir, nil) }
 
 // LoadWith reads the login from s, the Vault, when it answers (moving an existing auth.json into it), else
-// from auth.json in dir as Load does.
+// from auth.json in dir as Load does. If the Vault may contain the only copy of
+// the login and cannot be read, LoadWith returns an error before saving anything.
 func LoadWith(dir string, s Secrets) (*Client, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
